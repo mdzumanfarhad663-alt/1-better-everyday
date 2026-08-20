@@ -1,0 +1,6 @@
+{
+  "name": "1% Better",
+  "description": "A modernist atomic habit tracker app that helps you compound daily 1% improvements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
