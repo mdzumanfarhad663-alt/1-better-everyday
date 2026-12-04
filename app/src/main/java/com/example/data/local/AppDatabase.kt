@@ -45,15 +45,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        const val DATABASE_NAME = "one_percent_better.db"
+
+        /** Builds a database with all migrations. Tests use this with their own file name. */
+        fun build(context: Context, name: String): AppDatabase =
+            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2)
+                .build()
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "one_percent_better.db"
-                ).addMigrations(MIGRATION_1_2)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: build(context, DATABASE_NAME).also { INSTANCE = it }
             }
         }
     }
