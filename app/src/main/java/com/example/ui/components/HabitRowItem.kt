@@ -4,6 +4,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,20 +81,24 @@ fun HabitRowItem(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(32.dp)
                     .border(width = 1.5.dp, color = ColorDivider)
                     .background(checkboxBg)
-                    .clickable(
+                    .toggleable(
+                        value = isChecked,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = ripple(bounded = true),
-                        onClick = onToggleCheckIn
+                        role = Role.Checkbox,
+                        onValueChange = { onToggleCheckIn() }
                     )
+                    .semantics { contentDescription = "Done today: ${habit.name}" }
                     .testTag("habit_checkbox_${habit.id}")
             ) {
                 if (isChecked) {
                     Icon(
                         imageVector = Icons.Default.Check,
-                        contentDescription = "Completed today",
+                        contentDescription = null,
                         tint = ColorBg,
                         modifier = Modifier.size(20.dp)
                     )
