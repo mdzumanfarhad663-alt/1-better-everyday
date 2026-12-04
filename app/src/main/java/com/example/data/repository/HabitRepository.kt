@@ -1,9 +1,13 @@
 package com.example.data.repository
 
+import com.example.data.local.CompletionEntity
 import com.example.data.local.HabitDao
 import com.example.data.local.HabitEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 
 data class CheckInResult(
@@ -11,140 +15,154 @@ data class CheckInResult(
     val hitMilestone: Int? // 7, 14, 30, 50, 100 or null
 )
 
+/** Everything needed to undo a "start over" reset. */
+data class ResetSnapshot(
+    val habitId: Long,
+    val habitName: String,
+    val createdAt: Long,
+    val completions: List<CompletionEntity>
+)
+
 class HabitRepository(private val habitDao: HabitDao) {
 
-    val allHabits: Flow<List<HabitEntity>> = habitDao.getAllHabits()
+    private val today = MutableStateFlow(getTodayEpochDay())
 
-    fun getHabitById(id: Long): Flow<HabitEntity?> = habitDao.getHabitById(id)
+    /**
+     * Habits with progress fields derived from the completions log:
+     * - [HabitEntity.streak]: consecutive completed days ending today (or yesterday if today is
+     *   not done yet); a missed day breaks it.
+     * - [HabitEntity.lastCheckedEpochDay]: most recent completed day, or -1.
+     * - [HabitEntity.historyDays]: the [HISTORY_DAYS] days before today, oldest first.
+     */
+    val allHabits: Flow<List<HabitEntity>> = combine(
+        habitDao.getAllHabits(),
+        habitDao.getAllCompletions(),
+        today
+    ) { habits, completions, todayEpoch ->
+        val byHabit = completions.groupBy({ it.habitId }, { it.epochDay })
+            .mapValues { it.value.toSet() }
+        habits.map { habit -> deriveProgress(habit, byHabit[habit.id].orEmpty(), todayEpoch) }
+    }
 
-    suspend fun checkAndSeedInitialData() {
-        val count = habitDao.getHabitCount()
-        if (count == 0) {
-            val todayEpoch = getTodayEpochDay()
-            val initialHabits = listOf(
-                HabitEntity(
-                    id = 1,
-                    name = "Read 20 pages",
-                    streak = 12,
-                    lastCheckedEpochDay = todayEpoch - 1, // Checked yesterday, ready for today
-                    historyDays = listOf(true, true, false, true, true, true),
-                    createdAt = System.currentTimeMillis() - 25 * 86400000L
-                ),
-                HabitEntity(
-                    id = 2,
-                    name = "Cold shower",
-                    streak = 5,
-                    lastCheckedEpochDay = todayEpoch - 1,
-                    historyDays = listOf(true, true, true, true, false, true),
-                    createdAt = System.currentTimeMillis() - 15 * 86400000L
-                ),
-                HabitEntity(
-                    id = 3,
-                    name = "No phone after 10pm",
-                    streak = 21,
-                    lastCheckedEpochDay = todayEpoch, // Already checked in today
-                    historyDays = listOf(true, true, true, true, true, true),
-                    createdAt = System.currentTimeMillis() - 30 * 86400000L
-                )
+    /** Call when the app returns to the foreground so "today" rolls over after midnight. */
+    fun refreshToday() {
+        today.value = getTodayEpochDay()
+    }
+
+    suspend fun seedDemoDataIfEmpty() {
+        if (habitDao.getHabitCount() != 0) return
+        val todayEpoch = getTodayEpochDay()
+        val now = System.currentTimeMillis()
+        val demo = listOf(
+            Triple("Read 20 pages", 12, todayEpoch - 1),
+            Triple("Cold shower", 5, todayEpoch - 1),
+            Triple("No phone after 10pm", 21, todayEpoch)
+        )
+        demo.forEachIndexed { index, (name, streak, last) ->
+            val id = habitDao.insertHabit(
+                HabitEntity(name = name, createdAt = now - (streak + 3L) * 86_400_000L - index)
             )
-            habitDao.insertAll(initialHabits)
+            habitDao.insertCompletions((0 until streak).map { CompletionEntity(id, last - it) })
         }
     }
 
     suspend fun addHabit(name: String): Long {
-        val todayEpoch = getTodayEpochDay()
-        val newHabit = HabitEntity(
-            name = name.trim(),
-            streak = 0,
-            lastCheckedEpochDay = -1L,
-            historyDays = listOf(false, false, false, false, false, false),
-            createdAt = System.currentTimeMillis()
-        )
-        return habitDao.insertHabit(newHabit)
+        return habitDao.insertHabit(HabitEntity(name = name.trim()))
+    }
+
+    suspend fun renameHabit(id: Long, name: String) {
+        habitDao.renameHabit(id, name.trim())
     }
 
     suspend fun toggleCheckIn(habit: HabitEntity): CheckInResult {
         val todayEpoch = getTodayEpochDay()
-        val isCurrentlyCheckedToday = habit.lastCheckedEpochDay == todayEpoch
-        val milestones = listOf(7, 14, 30, 50, 100)
-
-        val updatedHabit = if (isCurrentlyCheckedToday) {
-            // Uncheck today
-            val newStreak = (habit.streak - 1).coerceAtLeast(0)
-            habit.copy(
-                streak = newStreak,
-                lastCheckedEpochDay = todayEpoch - 1 // revert to yesterday
-            )
+        today.value = todayEpoch
+        val days = habitDao.completionDays(habit.id).toSet()
+        val wasChecked = todayEpoch in days
+        val newDays = if (wasChecked) {
+            habitDao.deleteCompletion(habit.id, todayEpoch)
+            days - todayEpoch
         } else {
-            // Check in today
-            val newStreak = habit.streak + 1
-            habit.copy(
-                streak = newStreak,
-                lastCheckedEpochDay = todayEpoch
-            )
+            habitDao.insertCompletion(CompletionEntity(habit.id, todayEpoch))
+            days + todayEpoch
         }
+        val updated = deriveProgress(habit, newDays, todayEpoch)
+        val milestone = if (!wasChecked && updated.streak in MILESTONES) updated.streak else null
+        return CheckInResult(updated, milestone)
+    }
 
-        habitDao.updateHabit(updatedHabit)
+    /** Clears all progress for a habit and restarts it from today. Name is kept. */
+    suspend fun resetHabit(id: Long): ResetSnapshot? {
+        val habit = habitDao.getHabit(id) ?: return null
+        val snapshot = ResetSnapshot(id, habit.name, habit.createdAt, habitDao.completionsFor(id))
+        habitDao.resetHabit(id, System.currentTimeMillis())
+        return snapshot
+    }
 
-        val hitMilestone = if (!isCurrentlyCheckedToday && milestones.contains(updatedHabit.streak)) {
-            updatedHabit.streak
-        } else {
-            null
-        }
-
-        return CheckInResult(updatedHabit, hitMilestone)
+    suspend fun undoReset(snapshot: ResetSnapshot) {
+        habitDao.restoreHabit(snapshot.habitId, snapshot.createdAt, snapshot.completions)
     }
 
     suspend fun deleteHabitById(id: Long) {
-        habitDao.deleteHabitById(id)
+        habitDao.deleteHabitAndHistory(id)
     }
 
     companion object {
+        const val HISTORY_DAYS = 27
+        val MILESTONES = listOf(7, 14, 30, 50, 100)
+
         fun getTodayEpochDay(): Long {
             val calendar = Calendar.getInstance(TimeZone.getDefault())
             val timeInMillis = calendar.timeInMillis
             val offset = calendar.timeZone.getOffset(timeInMillis)
-            return (timeInMillis + offset) / 86400000L
+            return Math.floorDiv(timeInMillis + offset, 86_400_000L)
         }
+
+        fun computeStreak(days: Set<Long>, todayEpoch: Long): Int {
+            var day = if (todayEpoch in days) todayEpoch else todayEpoch - 1
+            var streak = 0
+            while (day in days) {
+                streak++
+                day--
+            }
+            return streak
+        }
+
+        fun deriveProgress(habit: HabitEntity, days: Set<Long>, todayEpoch: Long): HabitEntity =
+            habit.copy(
+                streak = computeStreak(days, todayEpoch),
+                lastCheckedEpochDay = days.filter { it <= todayEpoch }.maxOrNull() ?: -1L,
+                historyDays = (HISTORY_DAYS downTo 1).map { (todayEpoch - it) in days }
+            )
 
         fun isCheckedToday(habit: HabitEntity): Boolean {
             return habit.lastCheckedEpochDay == getTodayEpochDay()
         }
 
-        /**
-         * Returns 28 boolean values for the 4-week heatmap grid.
-         */
-        fun getMonthGridCells(habit: HabitEntity): List<Boolean> {
-            val checkedToday = isCheckedToday(habit)
-            var seed = habit.id * 9301L + 49297L
-            val cells = mutableListOf<Boolean>()
-            for (i in 0 until 28) {
-                seed = (seed * 9301L + 49297L) % 233280L
-                val rnd = seed.toDouble() / 233280.0
-                val done = when {
-                    i == 27 -> checkedToday
-                    i >= 21 -> {
-                        val histIndex = i - 21
-                        if (histIndex < habit.historyDays.size) habit.historyDays[histIndex] else false
-                    }
-                    else -> rnd > 0.35
-                }
-                cells.add(done)
-            }
-            return cells
+        /** The previous days (oldest first) padded on the left with "not done". */
+        private fun previousDays(habit: HabitEntity, count: Int): List<Boolean> {
+            val history = habit.historyDays.takeLast(count)
+            return List(count - history.size) { false } + history
         }
 
-        /**
-         * Returns 7 boolean values for the current week (M, T, W, T, F, S, S / Today).
-         */
-        fun getWeekCells(habit: HabitEntity): List<Boolean> {
-            val checkedToday = isCheckedToday(habit)
-            val list = habit.historyDays.take(6).toMutableList()
-            while (list.size < 6) {
-                list.add(false)
+        /** 28 cells for the 4-week grid: the last 27 days plus today (last cell). */
+        fun getMonthGridCells(habit: HabitEntity): List<Boolean> =
+            previousDays(habit, 27) + isCheckedToday(habit)
+
+        /** 7 cells for the last 7 days, today last. */
+        fun getWeekCells(habit: HabitEntity): List<Boolean> =
+            previousDays(habit, 6) + isCheckedToday(habit)
+
+        /** Single-letter weekday labels for the last 7 days, today last. */
+        fun lastSevenDayLabels(): List<String> {
+            val cal = Calendar.getInstance()
+            cal.add(Calendar.DAY_OF_YEAR, -6)
+            return (0 until 7).map {
+                val label = cal.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.SHORT, Locale.getDefault())
+                    ?.take(1) ?: ""
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                label
             }
-            list.add(checkedToday)
-            return list
         }
     }
 }

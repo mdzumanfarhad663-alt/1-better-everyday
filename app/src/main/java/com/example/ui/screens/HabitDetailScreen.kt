@@ -19,10 +19,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,9 +58,13 @@ fun HabitDetailScreen(
     onBackClick: () -> Unit,
     onToggleCheckIn: () -> Unit,
     onDeleteHabit: () -> Unit,
+    onRenameHabit: (String) -> Unit = {},
+    onResetHabit: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
 
     if (habit == null) {
         Box(
@@ -75,7 +82,7 @@ fun HabitDetailScreen(
     val isChecked = HabitRepository.isCheckedToday(habit)
     val weekCells = HabitRepository.getWeekCells(habit)
     val monthCells = HabitRepository.getMonthGridCells(habit)
-    val dayLabels = listOf("M", "T", "W", "T", "F", "S", "S")
+    val dayLabels = HabitRepository.lastSevenDayLabels()
 
     Column(
         modifier = modifier
@@ -85,25 +92,20 @@ fun HabitDetailScreen(
             .verticalScroll(rememberScrollState())
             .testTag("habit_detail_screen")
     ) {
-        // Back button
+        // Back button: 48dp touch target, same behaviour as system Back.
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(),
-                    onClick = onBackClick
-                )
-                .padding(bottom = 22.dp)
+                .padding(bottom = 12.dp)
                 .testTag("detail_back_button")
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = ColorText,
-                modifier = Modifier.size(16.dp)
-            )
+            IconButton(onClick = onBackClick) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to habits",
+                    tint = ColorText
+                )
+            }
             Text(
                 text = "BACK",
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -126,17 +128,30 @@ fun HabitDetailScreen(
             modifier = Modifier.testTag("detail_kicker")
         )
 
-        Text(
-            text = habit.name,
-            style = MaterialTheme.typography.headlineLarge.copy(
-                fontSize = 32.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = ColorText
-            ),
-            modifier = Modifier
-                .padding(top = 2.dp, bottom = 4.dp)
-                .testTag("detail_title")
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = habit.name,
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ColorText
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 2.dp, bottom = 4.dp)
+                    .testTag("detail_title")
+            )
+            IconButton(
+                onClick = { showRenameDialog = true },
+                modifier = Modifier.testTag("rename_habit_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Edit,
+                    contentDescription = "Rename habit",
+                    tint = ColorNeutral600
+                )
+            }
+        }
 
         // Huge Streak Display
         Text(
@@ -270,6 +285,23 @@ fun HabitDetailScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
+            text = "Reset habit (start over)",
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ColorText
+            ),
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(),
+                    onClick = { showResetConfirmDialog = true }
+                )
+                .padding(vertical = 12.dp)
+                .testTag("reset_habit_button")
+        )
+
+        Text(
             text = "Delete habit",
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontSize = 14.sp,
@@ -282,7 +314,7 @@ fun HabitDetailScreen(
                     indication = ripple(),
                     onClick = { showDeleteConfirmDialog = true }
                 )
-                .padding(vertical = 8.dp)
+                .padding(vertical = 12.dp)
                 .testTag("delete_habit_button")
         )
     }
@@ -323,6 +355,75 @@ fun HabitDetailScreen(
                 TextButton(
                     onClick = { showDeleteConfirmDialog = false }
                 ) {
+                    Text("Cancel", color = ColorText)
+                }
+            },
+            containerColor = ColorBg,
+            textContentColor = ColorText,
+            titleContentColor = ColorText
+        )
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            title = { Text("Start \"${habit.name}\" over?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This sets the streak to 0 and clears all completion history " +
+                        "(the ${habit.streak}-day streak and the 4-week grid). " +
+                        "The name and your reminder stay. You can undo right after."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetHabit()
+                    },
+                    modifier = Modifier.testTag("confirm_reset_button")
+                ) {
+                    Text("Reset", color = ColorAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) {
+                    Text("Cancel", color = ColorText)
+                }
+            },
+            containerColor = ColorBg,
+            textContentColor = ColorText,
+            titleContentColor = ColorText
+        )
+    }
+
+    if (showRenameDialog) {
+        var draft by remember(habit.id) { mutableStateOf(habit.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename habit", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(60) },
+                    singleLine = true,
+                    label = { Text("Habit name") },
+                    modifier = Modifier.testTag("rename_field")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.isNotBlank(),
+                    onClick = {
+                        showRenameDialog = false
+                        onRenameHabit(draft)
+                    }
+                ) {
+                    Text("Save", color = ColorAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
                     Text("Cancel", color = ColorText)
                 }
             },

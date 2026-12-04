@@ -63,6 +63,7 @@ fun ProfileScreen(
     reminderTime: String,
     onToggleNotifications: () -> Unit,
     onSetReminderTime: (Int, Int) -> Unit,
+    notificationsBlocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -73,7 +74,7 @@ fun ProfileScreen(
     val doneTodayCount = habits.count { HabitRepository.isCheckedToday(it) }
     val todayPct = if (totalHabits > 0) (doneTodayCount * 100) / totalHabits else 0
     val weekCheckinTotal = habits.sumOf { habit ->
-        habit.historyDays.count { it } + if (HabitRepository.isCheckedToday(habit)) 1 else 0
+        HabitRepository.getWeekCells(habit).count { it }
     }
 
     Column(
@@ -232,7 +233,11 @@ fun ProfileScreen(
         )
 
         ProfileSettingItem(
-            text = "Notifications · ${if (notificationsOn) "On" else "Off"}",
+            text = "Daily reminder · " + when {
+                notificationsOn && notificationsBlocked -> "Blocked in system settings"
+                notificationsOn -> "On"
+                else -> "Off"
+            },
             icon = Icons.Default.Notifications,
             onClick = onToggleNotifications,
             testTag = "setting_notifications"
